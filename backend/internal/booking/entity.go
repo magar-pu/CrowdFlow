@@ -82,6 +82,7 @@ type SeatMap struct {
 // General admission has no seats to derive a tier from, so it still names one,
 // and remains one tier per hold.
 type HoldRequest struct {
+	UserID  int   `json:"user_id,omitempty"`
 	EventID int   `json:"event_id"`
 	SeatIDs []int `json:"seat_ids,omitempty"`
 	// General admission only; ignored when SeatIDs is set.
@@ -179,6 +180,8 @@ type Repository interface {
 	StoreHoldMetadata(holdToken string, req HoldRequest, ttl time.Duration) error
 	GetHoldMetadata(holdToken string) (*HoldRequest, error)
 	DeleteHoldMetadata(holdToken string) error
+	DeleteHoldMetadataIfPresent(holdToken string) (bool, error)
+	IsHoldPaid(holdToken string) (bool, error)
 
 	// GetHoldTTL reports how long the hold has left, read from the metadata
 	// key's own expiry so it cannot drift from when the lock actually lapses.
@@ -198,6 +201,6 @@ type Service interface {
 	ListTicketTiers(eventID int) ([]*TicketTier, error)
 	GetSeatMap(eventID int) (*SeatMap, error)
 	CreateHold(req HoldRequest) (*Hold, error)
-	GetHold(holdToken string) (*HoldDetail, error)
-	ReleaseHold(holdToken string) error
+	GetHold(holdToken string, userID int) (*HoldDetail, error)
+	ReleaseHold(holdToken string, userID int) error
 }

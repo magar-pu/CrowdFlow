@@ -207,7 +207,7 @@ func main() {
 	venueLayoutHandler.RegisterRoutes(apiV1, authMounter.Authenticate, authMounter.RequirePlatformRole)
 
 	// Initialize Payment dependencies
-	paymentRepo := payment.NewPostgresRepository(db)
+	paymentRepo := payment.NewPostgresRepository(db, redisClient)
 	paymentService := payment.NewPaymentService(paymentRepo, mailService)
 	paymentHandler := payment.NewHandler(paymentService)
 

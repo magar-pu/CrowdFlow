@@ -39,6 +39,9 @@ func (s *BookingService) SendETicketEmail(toEmail string, eventTitle string, dat
 // 404 rather than a 403, so an event id cannot be confirmed by probing.
 var ErrEventNotOnSale = errors.New("event is not on sale")
 
+// ErrHoldForbidden means the hold belongs to a different authenticated user.
+var ErrHoldForbidden = errors.New("hold belongs to another user")
+
 // BookingError is a hold failure the buyer can do something about, carrying the
 // exact wording to show them.
 //
@@ -246,19 +249,15 @@ func (s *BookingService) CreateHold(req HoldRequest) (*Hold, error) {
 	return &Hold{HoldToken: holdToken, ExpiresAt: time.Now().Add(holdTTL)}, nil
 }
 
-// GetHold resolves a hold token into what the buyer is about to pay for.
-//
-// Checkout is the only caller. It exists because the token is all that survives
-// the navigation out of seat selection, and rebuilding the cart from the query
-// string would let a buyer choose their own prices.
-//
-// The token is the capability: it is 128 bits of crypto/rand and is not
-// guessable, but the hold carries no purchaser id, so possession is all that is
-// checked here — the same as ReleaseHold.
-func (s *BookingService) GetHold(holdToken string) (*HoldDetail, error) {
+// GetHold resolves a hold token into what the buyer is about to pay for,
+// verifying the caller owns the hold.
+func (s *BookingService) GetHold(holdToken string, userID int) (*HoldDetail, error) {
 	req, err := s.repo.GetHoldMetadata(holdToken)
 	if err != nil {
 		return nil, err
+	}
+	if req.UserID != 0 && req.UserID != userID {
+		return nil, ErrHoldForbidden
 	}
 
 	detail, err := s.repo.DescribeHold(req)
@@ -279,26 +278,37 @@ func (s *BookingService) GetHold(holdToken string) (*HoldDetail, error) {
 	return detail, nil
 }
 
-func (s *BookingService) ReleaseHold(holdToken string) error {
+func (s *BookingService) ReleaseHold(holdToken string, userID int) error {
 	req, err := s.repo.GetHoldMetadata(holdToken)
 	if err != nil {
 		return err
 	}
+	if req.UserID != 0 && req.UserID != userID {
+		return ErrHoldForbidden
+	}
+
+	// Atomically claim and delete hold metadata FIRST so concurrent DELETE calls
+	// or a racing payment expiry cannot double-increment GA capacity.
+	deleted, err := s.repo.DeleteHoldMetadataIfPresent(holdToken)
+	if err != nil {
+		return err
+	}
+	if !deleted {
+		return nil
+	}
 
 	// Which inventory to hand back is decided by the hold's own shape, not by
 	// re-querying the tier: seat locks are released by seat id and span tiers,
-	// while a GA hold releases a per-tier counter.
+	// while a GA hold releases a per-tier counter — unless the hold was already
+	// settled as a paid order (in which case those tickets are sold).
 	if len(req.SeatIDs) > 0 {
-		if err := s.repo.ReleaseSeatHolds(req.EventID, req.SeatIDs, holdToken); err != nil {
-			return err
-		}
-	} else {
-		if err := s.repo.ReleaseGAHold(req.TicketTierID, req.Quantity); err != nil {
-			return err
-		}
+		return s.repo.ReleaseSeatHolds(req.EventID, req.SeatIDs, holdToken)
 	}
-
-	return s.repo.DeleteHoldMetadata(holdToken)
+	paid, err := s.repo.IsHoldPaid(holdToken)
+	if err == nil && paid {
+		return nil
+	}
+	return s.repo.ReleaseGAHold(req.TicketTierID, req.Quantity)
 }
 
 func generateHoldToken() string {

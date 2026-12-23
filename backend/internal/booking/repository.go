@@ -491,6 +491,25 @@ func (r *PostgresRedisRepository) DeleteHoldMetadata(holdToken string) error {
 	return r.redis.Del(ctx, holdMetadataKey(holdToken)).Err()
 }
 
+func (r *PostgresRedisRepository) DeleteHoldMetadataIfPresent(holdToken string) (bool, error) {
+	ctx := context.Background()
+	deleted, err := r.redis.Del(ctx, holdMetadataKey(holdToken)).Result()
+	if err != nil {
+		return false, err
+	}
+	return deleted > 0, nil
+}
+
+func (r *PostgresRedisRepository) IsHoldPaid(holdToken string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var paid bool
+	err := r.db.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM orders WHERE hold_token = $1 AND status = 'paid')
+	`, holdToken).Scan(&paid)
+	return paid, err
+}
+
 // GetHoldTTL reads the metadata key's remaining life. Redis returns a negative
 // duration for a key with no expiry or no key at all; both are reported as
 // expired, since a hold without a deadline is not a state this code creates.
