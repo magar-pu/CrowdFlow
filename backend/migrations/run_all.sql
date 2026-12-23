@@ -154,7 +154,8 @@ SELECT v, 'adopted: artifact already present' FROM (VALUES
     ('0028_payout_review_checks.sql',                     pg_temp.tbl('public.payout_review_checks')),
     ('0029_event_google_maps_url.sql',                    pg_temp.col('events', 'google_maps_url')),
     ('0030_event_max_tickets_per_order.sql',              pg_temp.col('events', 'max_tickets_per_order')),
-    ('0031_organizer_document_file_metadata.sql',         pg_temp.col('organizer_documents', 'file_name'))
+    ('0031_organizer_document_file_metadata.sql',         pg_temp.col('organizer_documents', 'file_name')),
+    ('0032_order_item_seats_and_hold.sql',                pg_temp.tbl('public.order_item_seats'))
 ) AS probe(v, present)
 WHERE present
 ON CONFLICT (version) DO NOTHING;
@@ -446,6 +447,14 @@ SELECT NOT EXISTS (SELECT 1 FROM crowdflow_migrations WHERE version = :'f') AS r
 \if :run_it
 \echo '  applying 0031_organizer_document_file_metadata.sql (backfills data)'
 \ir 0031_organizer_document_file_metadata.sql
+INSERT INTO crowdflow_migrations (version) VALUES (:'f');
+\endif
+
+\set f '0032_order_item_seats_and_hold.sql'
+SELECT NOT EXISTS (SELECT 1 FROM crowdflow_migrations WHERE version = :'f') AS run_it \gset
+\if :run_it
+\echo '  applying 0032_order_item_seats_and_hold.sql'
+\ir 0032_order_item_seats_and_hold.sql
 INSERT INTO crowdflow_migrations (version) VALUES (:'f');
 \endif
 
