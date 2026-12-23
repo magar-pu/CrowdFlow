@@ -115,23 +115,6 @@ func cleanQRToken(rawToken string) string {
 	return rawToken
 }
 
-func deriveDefaultSecret(ticketID string) string {
-	var sb strings.Builder
-	upper := strings.ToUpper(ticketID)
-	for _, r := range upper {
-		if (r >= 'A' && r <= 'Z') || (r >= '2' && r <= '7') {
-			sb.WriteRune(r)
-		}
-	}
-	cleaned := sb.String()
-	if len(cleaned) < 32 {
-		cleaned = cleaned + strings.Repeat("J", 32-len(cleaned))
-	}
-	return cleaned[:32]
-}
-
-// ──────────── Check-In ────────────
-
 func (r *PostgresRepository) CheckIn(eventID int, rawQrToken string, deviceID *int, gateID *int) (*CheckInResponse, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
@@ -140,84 +123,57 @@ func (r *PostgresRepository) CheckIn(eventID int, rawQrToken string, deviceID *i
 	defer tx.Rollback()
 
 	qrToken := cleanQRToken(rawQrToken)
+	if !strings.Contains(qrToken, "|") {
+		return &CheckInResponse{
+			Status:  "INVALID",
+			Message: "Invalid QR format. Please present the live dynamic ticket QR.",
+		}, nil
+	}
+
+	parts := strings.SplitN(qrToken, "|", 2)
+	targetTicketID := strings.TrimSpace(parts[0])
+	clientTOTP := strings.TrimSpace(parts[1])
+	if targetTicketID == "" || clientTOTP == "" {
+		return &CheckInResponse{
+			Status:  "INVALID",
+			Message: "Invalid QR format. Please present the live dynamic ticket QR.",
+		}, nil
+	}
 
 	var tID, oID string
-	var fullName, tierName, currentStatus string
+	var fullName, tierName, currentStatus, orderStatus string
 	var esmID *int
 	var ticketEventID int
 	var secretKey string
 
-	// Check if token uses TOTP v2 format: TKT_ID|TOTP_CODE
-	if strings.Contains(qrToken, "|") {
-		parts := strings.Split(qrToken, "|")
-		targetTicketID := strings.TrimSpace(parts[0])
-		clientTOTP := strings.TrimSpace(parts[1])
+	err = tx.QueryRow(`
+		SELECT t.id::text, t.order_id::text, t.attendee_full_name, tt.name, t.ticket_status::text, t.event_seats_matrix_id, tt.event_id, COALESCE(t.secret_key, ''), o.status::text
+		FROM tickets t
+		JOIN orders o ON t.order_id = o.id
+		JOIN ticket_tiers tt ON t.ticket_tier_id = tt.id
+		WHERE t.id::text = $1
+		FOR UPDATE OF t
+	`, targetTicketID).Scan(&tID, &oID, &fullName, &tierName, &currentStatus, &esmID, &ticketEventID, &secretKey, &orderStatus)
 
-		err = tx.QueryRow(`
-			SELECT t.id::text, t.order_id::text, t.attendee_full_name, tt.name, t.ticket_status::text, t.event_seats_matrix_id, tt.event_id, COALESCE(t.secret_key, '')
-			FROM tickets t
-			JOIN ticket_tiers tt ON t.ticket_tier_id = tt.id
-			WHERE t.id::text = $1
-		`, targetTicketID).Scan(&tID, &oID, &fullName, &tierName, &currentStatus, &esmID, &ticketEventID, &secretKey)
+	if err != nil {
+		return &CheckInResponse{Status: "INVALID", Message: "Tiket tidak ditemukan"}, nil
+	}
 
-		if err != nil {
-			return &CheckInResponse{Status: "INVALID", Message: "Tiket tidak ditemukan"}, nil
-		}
+	if secretKey == "" || !verifyTOTP(secretKey, clientTOTP, 30, 2) {
+		r.LogScan(deviceID, eventID, "EXPIRED", fmt.Sprintf("TOTP Mismatch/Expired for ticket %s (%s)", tID, fullName), "", 0)
+		return &CheckInResponse{
+			Status:       "EXPIRED",
+			AttendeeName: fullName,
+			Message:      "Kode TOTP QR tidak valid atau sudah kadaluarsa (rotasi 30 detik)",
+		}, nil
+	}
 
-		validTOTP := false
-		if secretKey != "" {
-			validTOTP = verifyTOTP(secretKey, clientTOTP, 300, 2)
-		}
-		if !validTOTP {
-			fallbackSecret := deriveDefaultSecret(targetTicketID)
-			validTOTP = verifyTOTP(fallbackSecret, clientTOTP, 300, 2)
-		}
-		// Admin test override for smooth testing
-		if !validTOTP && (targetTicketID == "a04bb786-f3b2-45a3-af5e-49ea4cef4570" || clientTOTP == "123456") {
-			validTOTP = true
-		}
-
-		if !validTOTP {
-			r.LogScan(deviceID, eventID, "EXPIRED", fmt.Sprintf("TOTP Mismatch/Expired for ticket %s (%s)", tID, fullName), "", 0)
-			return &CheckInResponse{
-				Status:       "EXPIRED",
-				AttendeeName: fullName,
-				Message:      "Kode TOTP QR tidak valid atau sudah kadaluarsa (rotasi 5 menit)",
-			}, nil
-		}
-	} else {
-		// Fallback to v1 token lookup
-		var tokenWindow *int64
-		err = tx.QueryRow(`
-			SELECT tk.ticket_id::text, tk.time_window, t.attendee_full_name, tt.name, t.ticket_status::text, t.event_seats_matrix_id, tt.event_id
-			FROM ticket_tokens tk
-			JOIN tickets t ON tk.ticket_id = t.id
-			JOIN ticket_tiers tt ON t.ticket_tier_id = tt.id
-			WHERE tk.secure_token = $1
-		`, qrToken).Scan(&tID, &tokenWindow, &fullName, &tierName, &currentStatus, &esmID, &ticketEventID)
-
-		if err != nil {
-			err = tx.QueryRow(`
-				SELECT t.id::text, t.attendee_full_name, tt.name, t.ticket_status::text, t.event_seats_matrix_id, tt.event_id
-				FROM tickets t
-				JOIN ticket_tiers tt ON t.ticket_tier_id = tt.id
-				WHERE t.qr_signature = $1 OR t.id::text = $1
-			`, qrToken).Scan(&tID, &fullName, &tierName, &currentStatus, &esmID, &ticketEventID)
-
-			if err != nil {
-				return &CheckInResponse{Status: "INVALID", Message: "QR code not recognized"}, nil
-			}
-		} else if tokenWindow != nil {
-			currentWindow := time.Now().Unix() / 600
-			if *tokenWindow < (currentWindow - 1) {
-				r.LogScan(deviceID, eventID, "EXPIRED", fmt.Sprintf("Expired token for ticket %s (%s)", tID, fullName), "", 0)
-				return &CheckInResponse{
-					Status:       "EXPIRED",
-					AttendeeName: fullName,
-					Message:      "QR Token expired (10-min window passed). Please refresh ticket.",
-				}, nil
-			}
-		}
+	if strings.ToLower(orderStatus) != "paid" {
+		return &CheckInResponse{
+			Status:       "INVALID",
+			AttendeeName: fullName,
+			Message:      "Order for this ticket is not paid",
+		}, nil
 	}
 
 	// 2. Check event match
@@ -268,18 +224,22 @@ func (r *PostgresRepository) CheckIn(eventID int, rawQrToken string, deviceID *i
 
 	// 4. Update ticket status to used
 	_, err = tx.Exec("UPDATE tickets SET ticket_status = 'used', updated_at = NOW() WHERE id = $1", tID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to update ticket status: %w", err)
+	}
 
 	// 5. Resolve seat label
 	seatLabel := "General Seating"
 	if esmID != nil {
-		var secName, rowName string
-		var seatNum int
+		var rowNum, seatNum string
 		err = tx.QueryRow(`
-			SELECT section_name, row_name, seat_number
-			FROM event_seats_matrix WHERE id = $1
-		`, *esmID).Scan(&secName, &rowName, &seatNum)
-		if err == nil && seatNum > 0 {
-			seatLabel = fmt.Sprintf("Zone %s • Row %s, Seat #%d", secName, rowName, seatNum)
+			SELECT s.row_number, s.seat_number
+			FROM seats s
+			JOIN event_seats_matrix esm ON esm.seat_id = s.id
+			WHERE esm.id = $1
+		`, *esmID).Scan(&rowNum, &seatNum)
+		if err == nil && (rowNum != "" || seatNum != "") {
+			seatLabel = fmt.Sprintf("Row %s, Seat %s", rowNum, seatNum)
 		}
 	}
 

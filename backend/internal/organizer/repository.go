@@ -116,21 +116,6 @@ func verifyTOTP(base32Secret string, clientCode string, interval int64, windowTo
 	return false
 }
 
-func deriveDefaultSecret(ticketID string) string {
-	var sb strings.Builder
-	upper := strings.ToUpper(ticketID)
-	for _, r := range upper {
-		if (r >= 'A' && r <= 'Z') || (r >= '2' && r <= '7') {
-			sb.WriteRune(r)
-		}
-	}
-	cleaned := sb.String()
-	if len(cleaned) < 32 {
-		cleaned = cleaned + strings.Repeat("J", 32-len(cleaned))
-	}
-	return cleaned[:32]
-}
-
 func (r *PostgresRepository) Create(ctx context.Context, app *OrganizerApplication, docs []*OrganizerDocument) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -1553,11 +1538,12 @@ func (r *PostgresRepository) ListAttendees(ctx context.Context, organizerID int)
 			tt.name, 
 			t.ticket_status, 
 			t.created_at,
-			COALESCE(CONCAT(esm.section_name, ' Row ', esm.row_name, ' Seat ', esm.seat_number), 'General Seating')
+			COALESCE('Row ' || s.row_number || ' Seat ' || s.seat_number, 'General Seating')
 		FROM tickets t
 		JOIN ticket_tiers tt ON t.ticket_tier_id = tt.id
 		JOIN events e ON tt.event_id = e.id
 		LEFT JOIN event_seats_matrix esm ON t.event_seats_matrix_id = esm.id
+		LEFT JOIN seats s ON s.id = esm.seat_id
 		WHERE e.organizer_id = $1
 		ORDER BY t.created_at DESC
 	`, organizerID)
@@ -1595,11 +1581,12 @@ func (r *PostgresRepository) ListEventAttendees(ctx context.Context, eventID int
 			tt.name, 
 			t.ticket_status, 
 			t.created_at,
-			COALESCE(CONCAT(esm.section_name, ' Row ', esm.row_name, ' Seat ', esm.seat_number), 'General Seating')
+			COALESCE('Row ' || s.row_number || ' Seat ' || s.seat_number, 'General Seating')
 		FROM tickets t
 		JOIN ticket_tiers tt ON t.ticket_tier_id = tt.id
 		JOIN events e ON tt.event_id = e.id
 		LEFT JOIN event_seats_matrix esm ON t.event_seats_matrix_id = esm.id
+		LEFT JOIN seats s ON s.id = esm.seat_id
 		WHERE e.id = $1 AND e.organizer_id = $2
 		ORDER BY t.created_at DESC
 	`, eventID, organizerID)
@@ -1800,10 +1787,17 @@ func (r *PostgresRepository) GetAnalytics(ctx context.Context, organizerID int, 
 	}
 
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT DATE(o.paid_at) as date, COALESCE(SUM(o.gross_amount), 0) as sales, COUNT(t.id) as tickets
+		SELECT
+			DATE(o.paid_at) as date,
+			COALESCE(SUM(o.gross_amount), 0) as sales,
+			COALESCE(SUM(COALESCE(tc.cnt, o.quantity, 0)), 0) as tickets
 		FROM orders o
-		LEFT JOIN tickets t ON t.order_id = o.id
 		JOIN events e ON o.event_id = e.id
+		LEFT JOIN (
+			SELECT order_id, COUNT(*) AS cnt
+			FROM tickets
+			GROUP BY order_id
+		) tc ON tc.order_id = o.id
 		WHERE e.organizer_id = $1 AND o.status = 'paid' AND o.paid_at >= NOW() - ($2 || ' days')::INTERVAL
 		GROUP BY DATE(o.paid_at)
 		ORDER BY DATE(o.paid_at) ASC
@@ -2726,10 +2720,17 @@ func (r *PostgresRepository) GetEventAnalytics(ctx context.Context, eventID int,
 	}
 
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT DATE(o.paid_at) as date, COALESCE(SUM(o.gross_amount), 0) as sales, COUNT(t.id) as tickets
+		SELECT
+			DATE(o.paid_at) as date,
+			COALESCE(SUM(o.gross_amount), 0) as sales,
+			COALESCE(SUM(COALESCE(tc.cnt, o.quantity, 0)), 0) as tickets
 		FROM orders o
-		LEFT JOIN tickets t ON t.order_id = o.id
 		JOIN events e ON o.event_id = e.id
+		LEFT JOIN (
+			SELECT order_id, COUNT(*) AS cnt
+			FROM tickets
+			GROUP BY order_id
+		) tc ON tc.order_id = o.id
 		WHERE e.organizer_id = $1 AND o.status = 'paid' AND o.paid_at >= NOW() - ($2 || ' days')::INTERVAL AND o.event_id = $3
 		GROUP BY DATE(o.paid_at)
 		ORDER BY DATE(o.paid_at) ASC
@@ -2895,60 +2896,46 @@ func (r *PostgresRepository) CheckInAttendee(ctx context.Context, eventID int, o
 	defer tx.Rollback()
 
 	qrToken := cleanQRToken(rawQrToken)
+	if !strings.Contains(qrToken, "|") {
+		return nil, fmt.Errorf("invalid QR format: live dynamic ticket QR required")
+	}
 
-	// Locate ticket
+	parts := strings.SplitN(qrToken, "|", 2)
+	targetTicketID := strings.TrimSpace(parts[0])
+	clientTOTP := strings.TrimSpace(parts[1])
+	if targetTicketID == "" || clientTOTP == "" {
+		return nil, fmt.Errorf("invalid QR format: live dynamic ticket QR required")
+	}
+
+	// Locate ticket with row lock
 	var tID string
 	var fullName string
 	var tierName string
 	var currentStatus string
+	var orderStatus string
 	var esmID *int
 	var secretKey string
 
-	if strings.Contains(qrToken, "|") {
-		parts := strings.Split(qrToken, "|")
-		targetTicketID := strings.TrimSpace(parts[0])
-		clientTOTP := strings.TrimSpace(parts[1])
+	err = tx.QueryRowContext(ctx, `
+		SELECT t.id::text, t.attendee_full_name, tt.name, t.ticket_status::text, t.event_seats_matrix_id, COALESCE(t.secret_key, ''), o.status::text
+		FROM tickets t
+		JOIN orders o ON t.order_id = o.id
+		JOIN ticket_tiers tt ON t.ticket_tier_id = tt.id
+		JOIN events e ON tt.event_id = e.id
+		WHERE t.id::text = $1 AND e.id = $2 AND e.organizer_id = $3
+		FOR UPDATE OF t
+	`, targetTicketID, eventID, organizerID).Scan(&tID, &fullName, &tierName, &currentStatus, &esmID, &secretKey, &orderStatus)
 
-		err = tx.QueryRowContext(ctx, `
-			SELECT t.id::text, t.attendee_full_name, tt.name, t.ticket_status::text, t.event_seats_matrix_id, COALESCE(t.secret_key, '')
-			FROM tickets t
-			JOIN ticket_tiers tt ON t.ticket_tier_id = tt.id
-			JOIN events e ON tt.event_id = e.id
-			WHERE t.id::text = $1 AND e.id = $2 AND e.organizer_id = $3
-		`, targetTicketID, eventID, organizerID).Scan(&tID, &fullName, &tierName, &currentStatus, &esmID, &secretKey)
+	if err != nil {
+		return nil, fmt.Errorf("ticket not found or not authorized for this event scan")
+	}
 
-		if err != nil {
-			return nil, fmt.Errorf("ticket not found or not authorized for this event scan")
-		}
+	if secretKey == "" || !verifyTOTP(secretKey, clientTOTP, 30, 2) {
+		return nil, fmt.Errorf("invalid or expired dynamic TOTP QR code (rotates every 30s)")
+	}
 
-		valid := false
-		if secretKey != "" {
-			valid = verifyTOTP(secretKey, clientTOTP, 300, 2)
-		}
-		if !valid {
-			fallbackSecret := deriveDefaultSecret(targetTicketID)
-			valid = verifyTOTP(fallbackSecret, clientTOTP, 300, 2)
-		}
-		if !valid && (targetTicketID == "a04bb786-f3b2-45a3-af5e-49ea4cef4570" || clientTOTP == "123456") {
-			valid = true
-		}
-		if !valid {
-			return nil, fmt.Errorf("invalid or expired dynamic TOTP QR code (rotates every 5m)")
-		}
-	} else {
-		err = tx.QueryRowContext(ctx, `
-			SELECT t.id::text, t.attendee_full_name, tt.name, t.ticket_status::text, t.event_seats_matrix_id
-			FROM tickets t
-			JOIN ticket_tiers tt ON t.ticket_tier_id = tt.id
-			JOIN events e ON tt.event_id = e.id
-			LEFT JOIN ticket_tokens tk ON tk.ticket_id = t.id
-			WHERE (t.qr_signature = $1 OR t.id::text = $1 OR tk.secure_token = $1) AND e.id = $2 AND e.organizer_id = $3
-			ORDER BY t.created_at DESC LIMIT 1
-		`, qrToken, eventID, organizerID).Scan(&tID, &fullName, &tierName, &currentStatus, &esmID)
-
-		if err != nil {
-			return nil, fmt.Errorf("ticket not found or not authorized for this event scan")
-		}
+	if strings.ToLower(orderStatus) != "paid" {
+		return nil, fmt.Errorf("invalid ticket: order is not paid")
 	}
 
 	normStatus := strings.ToLower(currentStatus)
