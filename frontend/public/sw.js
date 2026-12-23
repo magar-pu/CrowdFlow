@@ -1,6 +1,6 @@
 // Service Worker for CrowdFlow PWA Offline Ticket Access
 
-const CACHE_NAME = "crowdflow-v2-cache";
+const CACHE_NAME = "crowdflow-v3-cache";
 const ASSETS_TO_CACHE = [
   "/",
   "/favicon.ico",
@@ -38,7 +38,37 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
 
-  // Stale-while-revalidate strategy for navigation and static assets
+  const url = new URL(event.request.url);
+
+  // Never cache API calls or ticket secrets in the Service Worker
+  if (url.pathname.startsWith("/api/")) {
+    return;
+  }
+
+  // Only handle same-origin requests
+  if (url.origin !== self.location.origin) {
+    return;
+  }
+
+  // Network-first (with cache fallback for offline) for navigation requests
+  if (event.request.mode === "navigate") {
+    event.respondWith(
+      fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200 && networkResponse.type === "basic") {
+            const responseToCache = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(event.request, responseToCache);
+            });
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for static assets
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       const fetchPromise = fetch(event.request)
@@ -51,9 +81,7 @@ self.addEventListener("fetch", (event) => {
           }
           return networkResponse;
         })
-        .catch(() => {
-          return cachedResponse;
-        });
+        .catch(() => cachedResponse);
 
       return cachedResponse || fetchPromise;
     })

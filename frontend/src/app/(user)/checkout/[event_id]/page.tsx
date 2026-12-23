@@ -27,8 +27,11 @@ import { CheckoutSummary } from "@/components/checkout/CheckoutSummary";
 import { HoldTimer } from "@/components/booking/HoldTimer";
 import { getHold, type HoldDetail } from "@/lib/api/booking";
 import { getEvent } from "@/lib/api/events";
-import { createOrder } from "@/lib/api/payment";
-import { useAuthStore } from "@/lib/store/authStore";
+import {
+  createOrder,
+  getPaymentConfig,
+  type PaymentConfigResponse,
+} from "@/lib/api/payment";
 import { useHoldCountdown } from "@/lib/hooks/useHoldCountdown";
 import { storeHoldToken } from "@/lib/holdStorage";
 import type { CartItem, Event } from "@/types/ticket";
@@ -47,22 +50,17 @@ declare global {
   }
 }
 
-const MIDTRANS_CLIENT_KEY = process.env.NEXT_PUBLIC_MIDTRANS_CLIENT_KEY ?? "";
+const BUILD_MIDTRANS_CLIENT_KEY =
+  process.env.NEXT_PUBLIC_MIDTRANS_CLIENT_KEY ?? "";
 
-/**
- * Which Snap bundle to load, decided by the client key rather than hardcoded.
- *
- * This URL was pinned to app.sandbox.midtrans.com while the configured keys
- * were production ones, and the backend was pinned to sandbox independently —
- * two hardcodes that had to agree with each other AND with the keys, with
- * nothing checking any of it. Midtrans prefixes sandbox credentials with `SB-`
- * and production ones with nothing, so the key decides here exactly as it does
- * in payment/service.go. Paste a matching pair from one dashboard tab and both
- * ends follow it.
- */
-const SNAP_SRC = MIDTRANS_CLIENT_KEY.startsWith("SB-")
-  ? "https://app.sandbox.midtrans.com/snap/snap.js"
-  : "https://app.midtrans.com/snap/snap.js";
+function resolveClientKey(config: PaymentConfigResponse | null): string {
+  if (!config) return "";
+  if (config.client_key) return config.client_key;
+  if (!BUILD_MIDTRANS_CLIENT_KEY) return "";
+  const isSandboxKey = BUILD_MIDTRANS_CLIENT_KEY.startsWith("SB-");
+  const isSandboxEnv = config.environment === "sandbox";
+  return isSandboxKey === isSandboxEnv ? BUILD_MIDTRANS_CLIENT_KEY : "";
+}
 
 /** The subset of the event CheckoutSummary renders. */
 type SummaryEvent = Pick<Event, "title" | "cover_image_url" | "starts_at" | "venue">;
@@ -79,9 +77,32 @@ function CheckoutContent() {
 
   const [hold, set_hold] = useState<HoldDetail | null>(null);
   const [event, set_event] = useState<SummaryEvent | null>(null);
+  const [payment_config, set_payment_config] =
+    useState<PaymentConfigResponse | null>(null);
   const [loading, set_loading] = useState(Boolean(hold_token));
   const [load_error, set_load_error] = useState<string | null>(null);
   const [is_submitting, set_is_submitting] = useState(false);
+
+  // Resolve Snap script URL & client key from the backend at runtime so the
+  // browser always loads the exact same Midtrans environment (sandbox vs
+  // production) that mints the snap_token, even in Docker builds where
+  // NEXT_PUBLIC_* build args are omitted.
+  useEffect(() => {
+    let cancelled = false;
+    getPaymentConfig()
+      .then((res) => {
+        if (cancelled) return;
+        if (res.success && res.data?.snap_url) {
+          set_payment_config(res.data);
+        }
+      })
+      .catch(() => {
+        // Handled by the window.snap guard on submit if script never loads.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!hold_token) return;
@@ -181,7 +202,8 @@ function CheckoutContent() {
 
     try {
       const res = await createOrder({
-        event_id: hold ? hold.event_id : Number(paramEventId),
+        hold_token: hold.hold_token,
+        event_id: hold.event_id,
         payment_method,
         cart_items,
       });
@@ -206,18 +228,26 @@ function CheckoutContent() {
       }
 
       // Open Midtrans Snap Popup
+      const createdOrderId = res.data.order_id;
+      const activeEventId = String(hold.event_id);
       window.snap.pay(res.data.snap_token, {
         onSuccess: function (result: any) {
-          console.log("Payment success:", result);
-          const finalOrderId = res.data?.order_id || result?.order_id;
-          const userEmail = useAuthStore.getState().user?.email || "";
-          const totalAmount = cart_items.reduce((sum, item) => sum + (item.unit_face_value * item.quantity), 0);
-          const ticketTitle = cart_items[0]?.ticket_category_name || "Event Ticket";
-          router.push(`/orders/${finalOrderId}?amount=${totalAmount}&email=${encodeURIComponent(userEmail)}&title=${encodeURIComponent(ticketTitle)}`);
+          const finalOrderId = createdOrderId || result?.order_id;
+          storeHoldToken(activeEventId, null);
+          if (finalOrderId) {
+            router.push(`/orders/${encodeURIComponent(finalOrderId)}`);
+          } else {
+            set_is_submitting(false);
+          }
         },
-        onPending: function () {
-          alert("Payment is pending. Please complete your payment.");
-          set_is_submitting(false);
+        onPending: function (result: any) {
+          const finalOrderId = createdOrderId || result?.order_id;
+          storeHoldToken(activeEventId, null);
+          if (finalOrderId) {
+            router.push(`/orders/${encodeURIComponent(finalOrderId)}`);
+          } else {
+            set_is_submitting(false);
+          }
         },
         onError: function () {
           alert("Payment failed!");
@@ -271,9 +301,18 @@ function CheckoutContent() {
     );
   }
 
+  const snap_src = payment_config?.snap_url ?? "";
+  const snap_client_key = resolveClientKey(payment_config);
+
   return (
     <div className="min-h-screen bg-surface">
-      <Script src={SNAP_SRC} data-client-key={MIDTRANS_CLIENT_KEY} />
+      {snap_src && (
+        <Script
+          key={snap_src}
+          src={snap_src}
+          data-client-key={snap_client_key}
+        />
+      )}
       <Navbar is_authenticated active_href="" />
 
       <div className="mx-auto flex w-full max-w-container-max flex-wrap items-center justify-between gap-3 px-margin-mobile pt-6 md:px-margin-desktop">

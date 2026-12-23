@@ -9,6 +9,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { logoutUser } from "@/lib/api/auth";
+import { clearVaultTickets } from "@/lib/ticketVault";
 
 export interface AuthUser {
   user_id: string;
@@ -160,6 +161,7 @@ export const useAuthStore = create<AuthState>()(
           document.cookie = "refresh_token=; path=/api/v1/auth; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
           document.cookie = "refresh_token=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
         }
+        void clearVaultTickets();
         set({ user: null, is_authenticated: false });
       },
 
@@ -173,7 +175,10 @@ export const useAuthStore = create<AuthState>()(
        * the two ping-ponged. Calling logout() here instead would fire a request
        * that is guaranteed to fail on a session that no longer exists.
        */
-      clear_session: () => set({ user: null, is_authenticated: false }),
+      clear_session: () => {
+        void clearVaultTickets();
+        set({ user: null, is_authenticated: false });
+      },
     }),
     { name: "crowdflow_auth" }
   )

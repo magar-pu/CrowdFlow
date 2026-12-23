@@ -1,29 +1,72 @@
 import { PurchasedTicket } from "@/types/ticket";
 
-export function generateTicketPdf(ticket: PurchasedTicket, orderAmount?: number, userEmail?: string) {
-  const formattedDate = new Date(ticket.starts_at || Date.now()).toLocaleDateString("id-ID", {
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatRupiah(amount: number): string {
+  return new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0,
+  }).format(amount);
+}
+
+export function generateTicketPdf(
+  ticket: PurchasedTicket,
+  orderAmount?: number,
+  userEmail?: string
+) {
+  const startDate = ticket.starts_at ? new Date(ticket.starts_at) : null;
+  const formattedDate =
+    startDate && !isNaN(startDate.getTime())
+      ? startDate.toLocaleDateString("id-ID", {
+          weekday: "long",
+          year: "numeric",
+          month: "long",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : "TBA";
 
   const printWindow = window.open("", "_blank");
   if (!printWindow) {
-    alert("Please allow pop-ups in your browser to download or print your PDF ticket.");
+    alert("Please allow pop-ups in your browser to download or print your booking receipt.");
     return;
   }
 
-  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(ticket.qr_payload || ticket.ticket_id)}`;
+  const venueText = [ticket.venue_name, ticket.venue_city]
+    .filter(Boolean)
+    .join(", ") || "TBA";
+  const amountText =
+    typeof orderAmount === "number" && orderAmount > 0
+      ? formatRupiah(orderAmount)
+      : "Confirmed";
+
+  const safeTitle = escapeHtml(ticket.event_title);
+  const safeCategory = escapeHtml(ticket.event_category_label || "EVENT TICKET");
+  const safeDate = escapeHtml(formattedDate);
+  const safeVenue = escapeHtml(venueText);
+  const safeEmail = escapeHtml(userEmail || "Verified Buyer");
+  const safeOrderId = escapeHtml(ticket.order_id);
+  const safeTicketCode = escapeHtml(ticket.ticket_code || ticket.ticket_id);
+  const safeSection = escapeHtml(ticket.section || "GA");
+  const safeRow = escapeHtml(ticket.row || "-");
+  const safeSeat = escapeHtml(ticket.seat_number || "GA");
+  const safeAmount = escapeHtml(amountText);
 
   printWindow.document.write(`
     <!DOCTYPE html>
-    <html lang="id">
+    <html lang="en">
     <head>
       <meta charset="UTF-8">
-      <title>CrowdFlow E-Ticket - ${ticket.event_title}</title>
+      <title>CrowdFlow Booking Receipt - ${safeTitle}</title>
       <style>
         @page {
           size: A4 portrait;
@@ -38,7 +81,7 @@ export function generateTicketPdf(ticket: PurchasedTicket, orderAmount?: number,
           display: flex;
           justify-content: center;
         }
-        .ticket-container {
+        .receipt-container {
           width: 100%;
           max-width: 620px;
           background: #ffffff;
@@ -111,11 +154,16 @@ export function generateTicketPdf(ticket: PurchasedTicket, orderAmount?: number,
           margin-bottom: 4px;
           font-weight: 600;
         }
-        .info-item value {
+        .info-item .value {
           font-size: 13.5px;
           font-weight: 700;
           color: #0f172a;
           display: block;
+          word-break: break-word;
+        }
+        .mono {
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-size: 12.5px;
         }
         .seat-box {
           display: grid;
@@ -145,28 +193,25 @@ export function generateTicketPdf(ticket: PurchasedTicket, orderAmount?: number,
           font-weight: 800;
           color: #0f172a;
         }
-        .qr-section {
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-          padding: 24px;
-          background: #fafafa;
-          border: 2px dashed #cbd5e1;
-          border-radius: 16px;
-          margin-bottom: 24px;
+        .notice-box {
+          padding: 20px 24px;
+          background: #eff6ff;
+          border: 1px solid #bfdbfe;
+          border-radius: 12px;
+          margin-bottom: 20px;
+          color: #1e3a8a;
         }
-        .qr-img {
-          width: 180px;
-          height: 180px;
-          margin-bottom: 12px;
-        }
-        .ticket-id {
-          font-family: monospace;
+        .notice-title {
           font-size: 13px;
-          color: #334155;
-          letter-spacing: 2px;
-          font-weight: 700;
+          font-weight: 800;
+          margin-bottom: 6px;
+          text-transform: uppercase;
+          letter-spacing: 0.4px;
+        }
+        .notice-text {
+          font-size: 13px;
+          line-height: 1.55;
+          margin: 0;
         }
         .footer-note {
           font-size: 11px;
@@ -190,7 +235,6 @@ export function generateTicketPdf(ticket: PurchasedTicket, orderAmount?: number,
           font-weight: 700;
           font-size: 14px;
           cursor: pointer;
-          transition: background 0.2s;
         }
         .print-btn:hover {
           background: #1e293b;
@@ -200,7 +244,7 @@ export function generateTicketPdf(ticket: PurchasedTicket, orderAmount?: number,
             background: #ffffff;
             padding: 0;
           }
-          .ticket-container {
+          .receipt-container {
             border: none;
             box-shadow: none;
           }
@@ -212,63 +256,72 @@ export function generateTicketPdf(ticket: PurchasedTicket, orderAmount?: number,
     </head>
     <body>
       <div style="width: 100%; max-width: 620px;">
-        <div class="ticket-container">
+        <div class="receipt-container">
           <div class="header">
             <div class="logo">Crowd<span>Flow</span></div>
-            <div class="badge">OFFICIAL E-TICKET</div>
+            <div class="badge">OFFICIAL BOOKING RECEIPT</div>
           </div>
           <div class="content">
-            <div class="event-category">${ticket.event_category_label || "EVENT TICKET"}</div>
-            <h1 class="event-title">${ticket.event_title}</h1>
+            <div class="event-category">${safeCategory}</div>
+            <h1 class="event-title">${safeTitle}</h1>
 
             <div class="info-grid">
               <div class="info-item">
-                <label>Waktu & Tanggal</label>
-                <value>${formattedDate}</value>
+                <label>Order ID</label>
+                <span class="value mono">${safeOrderId}</span>
               </div>
               <div class="info-item">
-                <label>Lokasi / Venue</label>
-                <value>${ticket.venue_name}, ${ticket.venue_city}</value>
+                <label>Ticket Code</label>
+                <span class="value mono">${safeTicketCode}</span>
               </div>
               <div class="info-item">
-                <label>Email Pembeli</label>
-                <value>${userEmail || "Pembeli Terverifikasi"}</value>
+                <label>Date &amp; Time</label>
+                <span class="value">${safeDate}</span>
               </div>
               <div class="info-item">
-                <label>Status Tiket</label>
-                <value style="color: #16a34a;">TERBIT & TERVERIFIKASI</value>
+                <label>Venue</label>
+                <span class="value">${safeVenue}</span>
+              </div>
+              <div class="info-item">
+                <label>Attendee Email</label>
+                <span class="value">${safeEmail}</span>
+              </div>
+              <div class="info-item">
+                <label>Amount Paid</label>
+                <span class="value" style="color: #16a34a;">${safeAmount}</span>
               </div>
             </div>
 
             <div class="seat-box">
               <div class="seat-col">
                 <div class="seat-label">SECTION</div>
-                <div class="seat-val">${ticket.section || "GA"}</div>
+                <div class="seat-val">${safeSection}</div>
               </div>
               <div class="seat-col">
                 <div class="seat-label">ROW</div>
-                <div class="seat-val">${ticket.row || "-"}</div>
+                <div class="seat-val">${safeRow}</div>
               </div>
               <div class="seat-col">
                 <div class="seat-label">SEAT</div>
-                <div class="seat-val">${ticket.seat_number || "-"}</div>
+                <div class="seat-val">${safeSeat}</div>
               </div>
             </div>
 
-            <div class="qr-section">
-              <img class="qr-img" src="${qrUrl}" alt="QR Code Ticket" />
-              <div class="ticket-id">${ticket.ticket_code || ticket.ticket_id}</div>
+            <div class="notice-box">
+              <div class="notice-title">Entry Pass Notice</div>
+              <p class="notice-text">
+                For venue entry, open your live rotating QR pass in CrowdFlow &rarr; My Tickets (works offline once opened). Static printed QR codes are disabled to prevent counterfeiting.
+              </p>
             </div>
 
             <div class="footer-note">
-              🔒 <strong>CrowdFlow Verified E-Ticket:</strong> Tunjukkan halaman PDF / QR ini kepada petugas di gate venue. 
-              Dokumen ini merupakan bukti kepemilikan sah tiket CrowdFlow.
+              This document is your official proof of purchase from CrowdFlow. It is not a scannable entry ticket.
             </div>
           </div>
         </div>
 
         <div class="print-btn-container">
-          <button class="print-btn" onclick="window.print()">Simpan PDF / Cetak Tiket</button>
+          <button class="print-btn" onclick="window.print()">Save PDF / Print Receipt</button>
         </div>
       </div>
 
