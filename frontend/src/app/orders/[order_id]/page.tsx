@@ -26,6 +26,7 @@ import {
   type VaultTicketRecord,
 } from "@/lib/ticketVault";
 import { generateTicketPdf } from "@/utils/generateTicketPdf";
+import { formatIDR } from "@/lib/pricing";
 import type { PurchasedTicket } from "@/types/ticket";
 
 const POLL_INTERVAL_MS = 2000;
@@ -366,6 +367,34 @@ export default function OrderPage() {
                 className="rounded-xl border border-border-subtle bg-surface-white px-5 py-2.5 font-label-md text-label-md text-text-primary hover:bg-surface-container-low"
               >
                 View My Orders
+              </Link>
+            </div>
+          </div>
+        )}
+
+        {!loading && order && order.status === "refund_pending" && (
+          <div className="flex w-full max-w-md flex-col items-center rounded-2xl border border-amber-200 bg-surface-white p-8 text-center shadow-sm">
+            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-amber-50 text-amber-600">
+              <Clock className="h-7 w-7" />
+            </div>
+            <h1 className="font-headline-sm text-headline-sm font-bold text-text-primary">
+              We&apos;re refunding your payment
+            </h1>
+            <p className="mt-2 font-body-md text-body-md text-text-secondary">
+              Your payment for {order.event_title} arrived after your reservation ended, and those tickets were no longer available. No tickets were issued. Our team will refund your payment of {formatIDR(order.gross_amount)}.
+            </p>
+            <p className="mt-3 rounded-lg bg-surface-container-low px-3 py-1.5 font-mono text-xs text-text-secondary">
+              Order ID: {order.order_id}
+            </p>
+            <p className="mt-2 font-body-md text-body-md text-text-secondary">
+              Quote this Order ID if you contact support.
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <Link
+                href="/orders"
+                className="rounded-xl border border-border-subtle bg-surface-white px-5 py-2.5 font-label-md text-label-md text-text-primary hover:bg-surface-container-low"
+              >
+                Back to My Orders
               </Link>
             </div>
           </div>

@@ -58,13 +58,15 @@ func mapPaymentMethod(dbMethod string) string {
 }
 
 // mapOrderStatus translates order_status to the admin frontend's
-// 'Success' | 'Pending' | 'Refunded' union.
+// 'Success' | 'Pending' | 'Refunded' | 'Refund Needed' union.
 func mapOrderStatus(dbStatus string) string {
 	switch dbStatus {
 	case "paid":
 		return "Success"
 	case "refunded":
 		return "Refunded"
+	case "refund_pending":
+		return "Refund Needed"
 	default: // pending
 		return "Pending"
 	}
@@ -563,8 +565,8 @@ func (r *PostgresRepository) ListTransactions(limit, offset int) ([]*Transaction
 		LEFT JOIN users u ON o.purchaser_id = u.id
 		LEFT JOIN user_profiles up ON u.id = up.user_id
 		LEFT JOIN events e ON o.event_id = e.id
-		WHERE o.status IN ('paid', 'pending', 'refunded')
-		ORDER BY o.created_at DESC
+		WHERE o.status IN ('paid', 'pending', 'refunded', 'refund_pending')
+		ORDER BY (o.status = 'refund_pending') DESC, o.created_at DESC
 		LIMIT $1 OFFSET $2
 	`, limit, offset)
 	if err != nil {
@@ -985,8 +987,20 @@ func (r *PostgresRepository) UpdateTransactionStatus(orderID string, status stri
 	default:
 		return errors.New("unknown status: " + status)
 	}
-	if _, err := r.db.ExecContext(ctx, `UPDATE orders SET status = $1, updated_at = now() WHERE id = $2`, dbStatus, orderID); err != nil {
+	// A refund_pending order was paid but never fulfilled: it may only become
+	// refunded, otherwise it would turn into a paid order with no tickets.
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE orders SET status = $1::order_status, updated_at = now()
+		WHERE id = $2
+		  AND (status <> 'refund_pending'::order_status OR $1::order_status = 'refunded'::order_status)
+	`, dbStatus, orderID)
+	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return errors.New("order not found, or it is awaiting a refund and can only be marked Refunded")
 	}
 	return r.insertActivity(actorID, "Updated Transaction Status", fmt.Sprintf("Set order #%s to %s.", orderID, status))
 }

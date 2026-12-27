@@ -1648,7 +1648,7 @@ paths:
   /api/v1/admin/finance/transactions:
     get:
       summary: Admin - List Transactions
-      description: Lists orders with status paid/pending/refunded, newest first. Requires the Super Admin platform role.
+      description: Lists orders with status paid/pending/refunded/refund_pending (shown as `Refund Needed`: paid, but seats or quota were gone, so staff must refund it by hand). Orders needing a refund are listed first, then the rest newest first. Requires the Super Admin platform role.
       security:
         - CookieAuth: []
       parameters:
@@ -1705,6 +1705,8 @@ paths:
       description: |
         Sets an order's status using the admin console's display vocabulary
         (`Success` â†’ paid, `Refunded` â†’ refunded, `Pending` â†’ pending). Any other value is rejected.
+        An order in `refund_pending` (`Refund Needed`) can only be set to `Refunded`; `Success` and `Pending` are refused with 422,
+        as is an unknown order id, and nothing is logged.
         The change is recorded in the admin activity log. Requires the Super Admin platform role.
       security:
         - CookieAuth: []
@@ -3055,7 +3057,7 @@ components:
           example: Bank Transfer
         status:
           type: string
-          enum: [Success, Pending, Refunded]
+          enum: [Success, Pending, Refunded, Refund Needed]
           example: Success
         date:
           type: string

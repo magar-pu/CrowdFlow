@@ -149,7 +149,7 @@ export interface Order {
   paymentMethod: string;
   lastFourDigits?: string;
   amount: number;
-  status: 'Paid' | 'Pending' | 'Failed' | 'Refunded';
+  status: 'Paid' | 'Pending' | 'Failed' | 'Refunded' | 'Refund Pending';
   time: string;
 }
 

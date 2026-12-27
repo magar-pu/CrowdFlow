@@ -156,7 +156,8 @@ SELECT v, 'adopted: artifact already present' FROM (VALUES
     ('0030_event_max_tickets_per_order.sql',              pg_temp.col('events', 'max_tickets_per_order')),
     ('0031_organizer_document_file_metadata.sql',         pg_temp.col('organizer_documents', 'file_name')),
     ('0032_order_item_seats_and_hold.sql',                pg_temp.tbl('public.order_item_seats')),
-    ('0041_drop_legacy_ticket_limit_trigger.sql',         to_regproc('public.check_ticket_limit_per_user') IS NULL)
+    ('0041_drop_legacy_ticket_limit_trigger.sql',         to_regproc('public.check_ticket_limit_per_user') IS NULL),
+    ('0042_order_status_refund_pending.sql',              pg_temp.enum_has('order_status', 'refund_pending'))
 ) AS probe(v, present)
 WHERE present
 ON CONFLICT (version) DO NOTHING;
@@ -465,6 +466,15 @@ SELECT NOT EXISTS (SELECT 1 FROM crowdflow_migrations WHERE version = :'f') AS r
 \if :run_it
 \echo '  applying 0041_drop_legacy_ticket_limit_trigger.sql'
 \ir 0041_drop_legacy_ticket_limit_trigger.sql
+INSERT INTO crowdflow_migrations (version) VALUES (:'f');
+\endif
+
+-- 0042 adds the refund_pending order status (enum value; file holds nothing else).
+\set f '0042_order_status_refund_pending.sql'
+SELECT NOT EXISTS (SELECT 1 FROM crowdflow_migrations WHERE version = :'f') AS run_it \gset
+\if :run_it
+\echo '  applying 0042_order_status_refund_pending.sql'
+\ir 0042_order_status_refund_pending.sql
 INSERT INTO crowdflow_migrations (version) VALUES (:'f');
 \endif
 

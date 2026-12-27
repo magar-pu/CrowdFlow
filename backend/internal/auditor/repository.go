@@ -1998,7 +1998,10 @@ func (r *PostgresAuditorRepository) ListPayouts(ctx context.Context, filters Pay
 			       SUM(entertainment_tax_amount)
 			         FILTER (WHERE status = 'paid' AND NOT entertainment_tax_passed_to_buyer)
 			         AS organizer_borne_tax,
-			       SUM(gross_amount) FILTER (WHERE status = 'refunded') AS refunded
+			       -- Only refunds of orders that got tickets reduce the payout: an order
+			       -- refunded because it never got tickets was never a sale.
+			       SUM(gross_amount) FILTER (WHERE status = 'refunded'
+			         AND EXISTS (SELECT 1 FROM tickets t WHERE t.order_id = orders.id)) AS refunded
 			FROM orders
 			GROUP BY event_id
 		) sales ON sales.event_id = p.event_id
@@ -2416,7 +2419,10 @@ func (r *PostgresAuditorRepository) payoutSales(ctx context.Context, eventID int
 			COALESCE(SUM(entertainment_tax_amount)       FILTER (WHERE status = 'paid'), 0),
 			COALESCE(SUM(net_amount)                     FILTER (WHERE status = 'paid'), 0),
 			COALESCE(SUM(entertainment_tax_amount) FILTER (WHERE status = 'paid' AND NOT entertainment_tax_passed_to_buyer), 0),
-			COALESCE(SUM(gross_amount)                   FILTER (WHERE status = 'refunded'), 0)
+			-- Only refunds of orders that got tickets reduce the payout: an order
+			-- refunded because it never got tickets was never a sale.
+			COALESCE(SUM(gross_amount) FILTER (WHERE status = 'refunded'
+				AND EXISTS (SELECT 1 FROM tickets t WHERE t.order_id = orders.id)), 0)
 		FROM orders
 		WHERE event_id = $1
 	`

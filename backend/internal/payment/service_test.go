@@ -148,6 +148,8 @@ type fakeRepo struct {
 	lastTerminalSt string
 	deleteCalls    int
 	mailDetails    *OrderMailDetails
+	settleErr      error
+	flagCalls      int
 }
 
 func (f *fakeRepo) ResolveHoldForCheckout(ctx context.Context, holdToken string, userID int) (*HoldSnapshot, error) {
@@ -186,8 +188,11 @@ func (f *fakeRepo) SettleOrderPaid(ctx context.Context, orderID, externalTransac
 	if !ok {
 		return false, ErrOrderNotFound
 	}
-	if o.Status == "paid" {
+	if o.Status == "paid" || o.Status == "refund_pending" || o.Status == "refunded" {
 		return false, nil
+	}
+	if f.settleErr != nil {
+		return false, f.settleErr
 	}
 	o.Status = "paid"
 	if f.statusResp != nil && f.statusResp.OrderID == orderID {
@@ -195,6 +200,18 @@ func (f *fakeRepo) SettleOrderPaid(ctx context.Context, orderID, externalTransac
 		f.statusResp.Tickets = []OrderTicketDTO{{ID: "tkt-1", OrderID: orderID, TicketStatus: "issued"}}
 	}
 	return true, nil
+}
+func (f *fakeRepo) MarkOrderRefundPending(ctx context.Context, orderID, externalTransactionID string) (bool, error) {
+	f.flagCalls++
+	o, ok := f.ordersByID[orderID]
+	if !ok {
+		return false, nil
+	}
+	if o.Status == "pending" || o.Status == "expired" || o.Status == "failed" {
+		o.Status = "refund_pending"
+		return true, nil
+	}
+	return false, nil
 }
 func (f *fakeRepo) MarkOrderTerminal(ctx context.Context, orderID, status, externalTransactionID string) error {
 	f.terminalCalls++
@@ -205,7 +222,7 @@ func (f *fakeRepo) MarkOrderTerminal(ctx context.Context, orderID, status, exter
 	return nil
 }
 func (f *fakeRepo) MarkOrderRefunded(ctx context.Context, orderID, externalTransactionID string) error {
-	if o, ok := f.ordersByID[orderID]; ok && o.Status == "paid" {
+	if o, ok := f.ordersByID[orderID]; ok && (o.Status == "paid" || o.Status == "refund_pending") {
 		o.Status = "refunded"
 	}
 	return nil
@@ -458,5 +475,75 @@ func TestGetOrderStatus_ReconcilesWithMidtransAndThrottles(t *testing.T) {
 	}
 	if res.Status != "paid" || len(res.Tickets) != 1 {
 		t.Fatalf("expected settled paid order with 1 ticket, got status=%s tickets=%d", res.Status, len(res.Tickets))
+	}
+}
+
+func TestHandleMidtransWebhook_UnfulfillablePaymentFlagsRefundPending(t *testing.T) {
+	serverKey := "SB-Mid-server-test"
+	t.Setenv("MIDTRANS_SERVER_KEY", serverKey)
+
+	orderID := "ord-late-1"
+	grossStr := "160980.00"
+	statusCode := "200"
+	sum := sha512.Sum512([]byte(orderID + statusCode + grossStr + serverKey))
+	sig := hex.EncodeToString(sum[:])
+	webhook := func(txStatus string) map[string]interface{} {
+		return map[string]interface{}{
+			"order_id":           orderID,
+			"status_code":        statusCode,
+			"gross_amount":       grossStr,
+			"signature_key":      sig,
+			"transaction_status": txStatus,
+			"transaction_id":     "tx-late",
+		}
+	}
+
+	otherErr := errors.New("db connection reset")
+	tests := []struct {
+		name       string
+		settleErr  error
+		wantErr    error
+		wantStatus string
+	}{
+		{"seats gone", ErrSeatsNoLongerAvail, nil, "refund_pending"},
+		{"quota gone", ErrInsufficientQuota, nil, "refund_pending"},
+		{"other error is returned, not flagged", otherErr, otherErr, "pending"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &fakeRepo{
+				ordersByID: map[string]*Order{orderID: {ID: orderID, GrossAmount: 160980, Status: "pending"}},
+				settleErr:  tc.settleErr,
+			}
+			svc := NewPaymentService(repo, nil)
+
+			err := svc.HandleMidtransWebhook(context.Background(), webhook("settlement"))
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if got := repo.ordersByID[orderID].Status; got != tc.wantStatus {
+				t.Fatalf("status = %s, want %s", got, tc.wantStatus)
+			}
+			if tc.wantStatus == "pending" && repo.flagCalls != 0 {
+				t.Fatalf("MarkOrderRefundPending called %d times for an unrelated error", repo.flagCalls)
+			}
+
+			if tc.wantStatus == "refund_pending" {
+				// Redelivered settlement stays flagged and answers 200.
+				if err := svc.HandleMidtransWebhook(context.Background(), webhook("settlement")); err != nil {
+					t.Fatalf("redelivered settlement error: %v", err)
+				}
+				if got := repo.ordersByID[orderID].Status; got != "refund_pending" {
+					t.Fatalf("status after redelivery = %s, want refund_pending", got)
+				}
+				// Midtrans refund webhook moves it to refunded.
+				if err := svc.HandleMidtransWebhook(context.Background(), webhook("refund")); err != nil {
+					t.Fatalf("refund webhook error: %v", err)
+				}
+				if got := repo.ordersByID[orderID].Status; got != "refunded" {
+					t.Fatalf("status after refund = %s, want refunded", got)
+				}
+			}
+		})
 	}
 }

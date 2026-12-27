@@ -360,6 +360,10 @@ func (r *PostgresRepository) DeletePendingOrder(ctx context.Context, orderID str
 // seat or GA unit with a CSPRNG Base32 TOTP secret_key.
 //
 // Idempotent: repeated calls for an already-paid order return (false, nil).
+// Orders already flagged 'refund_pending' or 'refunded' also return (false, nil):
+// staff are refunding them, so tickets must never be issued afterwards.
+// A late settlement is accepted for 'pending', 'expired' and 'failed' orders
+// (Snap lets a buyer retry after a denial under the same order id).
 func (r *PostgresRepository) SettleOrderPaid(ctx context.Context, orderID string, externalTransactionID string) (bool, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -382,6 +386,9 @@ func (r *PostgresRepository) SettleOrderPaid(ctx context.Context, orderID string
 		return false, err
 	}
 
+	if currentStatus == "refund_pending" || currentStatus == "refunded" {
+		return false, nil
+	}
 	if currentStatus == "paid" {
 		var existing int
 		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE order_id = $1`, orderID).Scan(&existing)
@@ -391,7 +398,7 @@ func (r *PostgresRepository) SettleOrderPaid(ctx context.Context, orderID string
 			}
 			return false, nil
 		}
-	} else if currentStatus != "pending" && currentStatus != "expired" {
+	} else if currentStatus != "pending" && currentStatus != "expired" && currentStatus != "failed" {
 		return false, fmt.Errorf("cannot settle order %s in status %s", orderID, currentStatus)
 	}
 
@@ -586,12 +593,12 @@ func (r *PostgresRepository) SettleOrderPaid(ctx context.Context, orderID string
 	// Best-effort Redis hold cleanup AFTER commit:
 	// - Seated: remove temporary Redis locks (seats are now 'sold' in Postgres).
 	// - GA: delete hold metadata ONLY (do NOT increment capacity back — tickets were sold).
-	// - If a late webhook settled an already-'expired' GA order, invalidate the
+	// - If a late webhook settled an already-'expired' or 'failed' GA order, invalidate the
 	//   cached GA counter so Redis re-seeds from authoritative Postgres allocation_limit - tickets_sold.
 	if holdToken != "" {
 		r.cleanupHoldAfterPaid(ctx, holdToken)
 	}
-	if currentStatus == "expired" && r.redis != nil {
+	if (currentStatus == "expired" || currentStatus == "failed") && r.redis != nil {
 		for _, it := range items {
 			if len(it.SeatIDs) == 0 {
 				_ = r.redis.Del(ctx, gaCapacityKey(it.TicketTierID)).Err()
@@ -623,6 +630,21 @@ func (r *PostgresRepository) MarkOrderRefunded(ctx context.Context, orderID stri
 		return err
 	}
 	if currentStatus == "refunded" {
+		return tx.Commit()
+	}
+	if currentStatus == "refund_pending" {
+		// Never fulfilled: no tickets were issued and tickets_sold was never
+		// incremented, so there is nothing to revoke or decrement.
+		_, err = tx.ExecContext(ctx, `
+			UPDATE orders
+			SET status = 'refunded'::order_status,
+			    external_transaction_id = COALESCE(NULLIF($2, ''), external_transaction_id),
+			    updated_at = NOW()
+			WHERE id = $1
+		`, orderID, externalTransactionID)
+		if err != nil {
+			return err
+		}
 		return tx.Commit()
 	}
 	if currentStatus != "paid" {
@@ -717,6 +739,34 @@ func (r *PostgresRepository) MarkOrderTerminal(ctx context.Context, orderID stri
 		r.releaseHoldAfterFailure(ctx, holdToken)
 	}
 	return nil
+}
+
+// MarkOrderRefundPending flags an order whose payment was confirmed by the
+// gateway but whose seats or quota are already gone, so staff refund it by
+// hand. Returns flagged=false when the order is not in a state that can be
+// flagged (already paid, refund_pending, refunded, or unknown).
+func (r *PostgresRepository) MarkOrderRefundPending(ctx context.Context, orderID string, externalTransactionID string) (bool, error) {
+	var holdToken string
+	err := r.db.QueryRowContext(ctx, `
+		UPDATE orders
+		SET status = 'refund_pending'::order_status,
+		    paid_at = COALESCE(paid_at, NOW()),
+		    external_transaction_id = COALESCE(NULLIF($2, ''), external_transaction_id),
+		    updated_at = NOW()
+		WHERE id = $1 AND status IN ('pending'::order_status, 'expired'::order_status, 'failed'::order_status)
+		RETURNING COALESCE(hold_token, '')
+	`, orderID, externalTransactionID).Scan(&holdToken)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	if holdToken != "" {
+		r.releaseHoldAfterFailure(ctx, holdToken)
+	}
+	return true, nil
 }
 
 func (r *PostgresRepository) cleanupHoldAfterPaid(ctx context.Context, holdToken string) {

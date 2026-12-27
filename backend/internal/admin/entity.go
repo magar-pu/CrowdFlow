@@ -93,7 +93,7 @@ type Transaction struct {
 	EventName    string  `json:"eventName"`
 	Amount       float64 `json:"amount"`
 	Method       string  `json:"method"` // raw payment_method value from DB - see repository.go note
-	Status       string  `json:"status"` // "Success" | "Pending" | "Refunded"
+	Status       string  `json:"status"` // "Success" | "Pending" | "Refunded" | "Refund Needed"
 	Date         string  `json:"date"`
 }
 

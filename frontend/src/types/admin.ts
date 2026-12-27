@@ -125,7 +125,7 @@ export interface Transaction {
   eventName: string;
   amount: number;
   method: 'Credit Card' | 'Apple Pay' | 'Crypto' | 'Bank Transfer';
-  status: 'Success' | 'Pending' | 'Refunded';
+  status: 'Success' | 'Pending' | 'Refunded' | 'Refund Needed';
   date: string;
 }
 

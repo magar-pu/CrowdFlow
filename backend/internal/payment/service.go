@@ -5,6 +5,7 @@ import (
 	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -575,7 +576,20 @@ func (s *PaymentService) applyPaymentTransition(ctx context.Context, orderID, ta
 	case "paid":
 		newlyPaid, err := s.repo.SettleOrderPaid(ctx, orderID, transactionID)
 		if err != nil {
-			return err
+			if !errors.Is(err, ErrSeatsNoLongerAvail) && !errors.Is(err, ErrInsufficientQuota) {
+				return err
+			}
+			// Money was taken but the inventory is gone: flag for a manual refund.
+			flagged, flagErr := s.repo.MarkOrderRefundPending(ctx, orderID, transactionID)
+			if flagErr != nil {
+				return flagErr
+			}
+			if !flagged {
+				return err
+			}
+			log.Printf("[WARN] payment: order %s was paid but cannot be fulfilled (%v); flagged for manual refund", orderID, err)
+			s.clearReconcileThrottle(orderID)
+			return nil
 		}
 		s.clearReconcileThrottle(orderID)
 		if newlyPaid && s.mailService != nil {

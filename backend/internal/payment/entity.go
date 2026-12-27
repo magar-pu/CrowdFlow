@@ -101,6 +101,7 @@ type Repository interface {
 	UpdateOrderSnapToken(ctx context.Context, orderID string, snapToken string, redirectURL string) error
 	DeletePendingOrder(ctx context.Context, orderID string) error
 	SettleOrderPaid(ctx context.Context, orderID string, externalTransactionID string) (newlyPaid bool, err error)
+	MarkOrderRefundPending(ctx context.Context, orderID string, externalTransactionID string) (flagged bool, err error)
 	MarkOrderTerminal(ctx context.Context, orderID string, status string, externalTransactionID string) error
 	MarkOrderRefunded(ctx context.Context, orderID string, externalTransactionID string) error
 	GetOrderByID(ctx context.Context, orderID string) (*Order, error)

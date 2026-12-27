@@ -24,7 +24,7 @@ const RANGE_LABELS: Record<Range, string> = { '7d': '7 Days', '30d': '30 Days', 
 
 const statusStyle = (status: string) =>
   status === 'Paid' ? 'bg-success/10 text-success border-success/20' :
-  status === 'Pending' ? 'bg-warning/10 text-warning border-warning/20' :
+  (status === 'Pending' || status === 'Refund Pending') ? 'bg-warning/10 text-warning border-warning/20' :
   status === 'Refunded' ? 'bg-secondary/10 text-secondary border-secondary/20' :
   'bg-danger/10 text-danger border-danger/20';
 

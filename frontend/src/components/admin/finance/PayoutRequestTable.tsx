@@ -24,7 +24,7 @@ export default function PayoutRequestTable({
   const [payoutTab, setPayoutTab] = useState<'payouts' | 'refunds'>('payouts');
 
   const pendingPayouts = payouts.filter(p => p.status === 'Pending');
-  const pendingRefunds = transactions.filter(t => t.status === 'Pending');
+  const pendingRefunds = transactions.filter(t => t.status === 'Refund Needed');
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">
@@ -52,7 +52,7 @@ export default function PayoutRequestTable({
                 payoutTab === 'refunds' ? 'bg-primary text-on-primary' : 'text-text-secondary hover:text-text-primary'
               }`}
             >
-              Refund Desk
+              Refund Desk{pendingRefunds.length > 0 ? ` (${pendingRefunds.length})` : ''}
             </button>
           </div>
         </div>
@@ -104,7 +104,7 @@ export default function PayoutRequestTable({
             pendingRefunds.length === 0 ? (
               <div className="rounded-lg border border-dashed border-border-subtle bg-surface py-12 text-center text-text-secondary">
                 <Receipt className="mx-auto mb-3 h-10 w-10 text-text-secondary" />
-                <p className="text-sm font-semibold text-text-primary">No pending refund requests.</p>
+                <p className="text-sm font-semibold text-text-primary">No payments waiting for a refund.</p>
                 <p className="mt-1 text-xs text-text-secondary">Refund queue is clear.</p>
               </div>
             ) : (
@@ -117,7 +117,7 @@ export default function PayoutRequestTable({
                         {tx.id}
                       </span>
                     </div>
-                    <p className="mt-1 text-xs text-text-secondary">Requested refund on: <span className="font-medium text-text-primary">{tx.eventName}</span></p>
+                    <p className="mt-1 text-xs text-text-secondary">Paid, but tickets had run out: <span className="font-medium text-text-primary">{tx.eventName}</span></p>
                     <p className="mt-0.5 text-[10px] text-text-secondary">Purchased date: {tx.date}</p>
                   </div>
 
@@ -125,17 +125,15 @@ export default function PayoutRequestTable({
                     <span className="text-base font-extrabold text-text-primary">${tx.amount.toLocaleString()}</span>
                     <div className="flex items-center gap-1.5">
                       <button
-                        onClick={() => onUpdateTransactionStatus(tx.id, 'Refunded')}
+                        onClick={() => {
+                          if (window.confirm('Only continue if you have already refunded this payment in Midtrans.')) {
+                            onUpdateTransactionStatus(tx.id, 'Refunded');
+                          }
+                        }}
+                        title="Records the refund only. It does not move money."
                         className="rounded-lg bg-danger px-3 py-1.5 text-[10px] font-bold text-on-error transition-colors hover:bg-danger/90 cursor-pointer"
                       >
-                        Approve Refund
-                      </button>
-                      <button
-                        onClick={() => onUpdateTransactionStatus(tx.id, 'Success')}
-                        className="rounded-lg border border-border-subtle bg-surface-white p-1.5 text-text-secondary transition-all hover:bg-success/5 hover:text-success cursor-pointer"
-                        title="Reject and maintain transaction success"
-                      >
-                        <X className="h-4 w-4" />
+                        Mark refunded
                       </button>
                     </div>
                   </div>

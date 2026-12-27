@@ -779,6 +779,8 @@ func (r *PostgresRepository) GetDashboardData(ctx context.Context, organizerID i
 					o.Status = "Pending"
 				} else if statusVal == "refunded" {
 					o.Status = "Refunded"
+				} else if statusVal == "refund_pending" {
+					o.Status = "Refund Pending"
 				} else {
 					o.Status = "Failed"
 				}
@@ -1388,6 +1390,8 @@ func orderStatusLabel(statusVal string) string {
 		return "Pending"
 	case "refunded":
 		return "Refunded"
+	case "refund_pending":
+		return "Refund Pending"
 	default:
 		return "Failed"
 	}
@@ -1473,6 +1477,8 @@ func (r *PostgresRepository) GetOrderDetails(ctx context.Context, orderID string
 		o.Status = "Pending"
 	} else if statusVal == "refunded" {
 		o.Status = "Refunded"
+	} else if statusVal == "refund_pending" {
+		o.Status = "Refund Pending"
 	} else {
 		o.Status = "Failed"
 	}

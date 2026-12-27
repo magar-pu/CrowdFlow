@@ -53,7 +53,7 @@ export interface OrderStatusResponse {
   venue_name?: string;
   venue_city?: string;
   cover_image_url?: string;
-  status: "pending" | "paid" | "expired" | "failed" | "refunded";
+  status: "pending" | "paid" | "expired" | "failed" | "refunded" | "refund_pending";
   gross_amount: number;
   net_amount: number;
   quantity: number;
